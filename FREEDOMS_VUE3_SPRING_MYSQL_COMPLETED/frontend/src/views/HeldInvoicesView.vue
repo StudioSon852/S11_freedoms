@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, errorMessage } from '../api'
 
 const route = useRoute()
+const router = useRouter()
 const prefix = computed(() => route.path.startsWith('/admin') ? '/admin' : '/employee')
 const sessions = ref([])
 const orders = ref([])
@@ -13,6 +14,17 @@ const error = ref('')
 const search = ref('')
 const activeTab = ref('all')
 const selectedQrOrder = ref(null)
+const selectedCashOrder = ref(null)
+const cashReceived = ref('')
+const cashBusy = ref(false)
+const cashError = ref('')
+const cashReceipt = ref(null)
+const cashReceivedAmount = computed(() => Math.max(0, Number(cashReceived.value || 0)))
+const cashShortage = computed(() => Math.max(0, Number(selectedCashOrder.value?.totalAmount || 0) - cashReceivedAmount.value))
+const cashChange = computed(() => Math.max(0, cashReceivedAmount.value - Number(selectedCashOrder.value?.totalAmount || 0)))
+const cashAmountValid = computed(() => cashReceived.value !== '' && Number.isFinite(Number(cashReceived.value))
+  && Number.isInteger(Number(cashReceived.value)) && Number(cashReceived.value) >= 0)
+const cashEnough = computed(() => cashAmountValid.value && cashReceivedAmount.value >= Number(selectedCashOrder.value?.totalAmount || 0))
 
 const pendingQrOrders = computed(() => orders.value.filter(order =>
   String(order.paymentMethod || '').toUpperCase() === 'BANK_TRANSFER' &&
@@ -76,6 +88,48 @@ function sessionState(session) {
 }
 function showQr(order) { selectedQrOrder.value = order }
 function closeQr() { selectedQrOrder.value = null }
+function openCashConversion(order) {
+  selectedQrOrder.value = null
+  selectedCashOrder.value = order
+  cashReceived.value = ''
+  cashError.value = ''
+}
+function closeCashConversion() {
+  if (cashBusy.value) return
+  selectedCashOrder.value = null
+  cashError.value = ''
+}
+async function convertToCash() {
+  if (!selectedCashOrder.value || !cashEnough.value || cashBusy.value) return
+  cashBusy.value = true
+  cashError.value = ''
+  try {
+    const order = selectedCashOrder.value
+    const result = (await api.post(`/api/pos/orders/${order.id}/convert-to-cash`, {
+      cashReceived: cashReceivedAmount.value
+    })).data
+    cashReceipt.value = {
+      orderId: result.orderId,
+      orderCode: result.orderCode,
+      total: result.total,
+      cashReceived: result.cashReceived,
+      cashChange: result.cashChange
+    }
+    selectedCashOrder.value = null
+    await load()
+  } catch (e) {
+    cashError.value = errorMessage(e)
+  } finally {
+    cashBusy.value = false
+  }
+}
+function printCashReceipt() {
+  if (!cashReceipt.value?.orderId) return
+  const target = `${prefix.value}/orders/${cashReceipt.value.orderId}/print`
+  cashReceipt.value = null
+  router.push(target)
+}
+function closeCashReceipt() { cashReceipt.value = null }
 onMounted(load)
 </script>
 
@@ -85,7 +139,7 @@ onMounted(load)
       <div>
         <span class="eyebrow">POS / HELD INVOICES</span>
         <h1>Hóa đơn chờ POS</h1>
-        <p>Theo dõi phiên khách đang chọn hàng và các đơn chuyển khoản QR chưa được xác nhận. Có thể mở lại đúng phiên hoặc hiển thị lại mã QR.</p>
+        <p>Theo dõi phiên khách đang chọn hàng và đơn POS chờ chuyển khoản. Đơn chuyển khoản chưa xác nhận có thể đổi sang tiền mặt ngay tại quầy.</p>
       </div>
       <div class="held-heading-actions">
         <RouterLink :to="`${prefix}/pos`" class="btn btn-primary">＋ Mở POS</RouterLink>
@@ -146,7 +200,7 @@ onMounted(load)
 
     <section v-if="!loading && activeTab !== 'sessions'" class="surface-card held-section">
       <div class="held-section-heading">
-        <div><span class="eyebrow">UNCONFIRMED QR PAYMENTS</span><h2>Đơn POS chờ xác nhận chuyển khoản QR</h2><p>Các đơn đã tạo mã QR nhưng chưa được xác nhận đã nhận tiền. Mở QR để khách quét lại hoặc sang Đơn hàng & thanh toán để đối soát.</p></div>
+        <div><span class="eyebrow">UNCONFIRMED QR PAYMENTS</span><h2>Đơn POS chờ xác nhận chuyển khoản QR</h2><p>Các đơn POS đã tạo bằng chuyển khoản nhưng chưa xác nhận đã nhận tiền. Có thể mở lại QR, đối soát hoặc thu tiền mặt tại quầy trên chính đơn hiện tại.</p></div>
         <span class="held-count held-count-warning">{{ filteredQrOrders.length }} giao dịch</span>
       </div>
       <div class="table-scroll">
@@ -162,7 +216,8 @@ onMounted(load)
               <td><span class="held-state-pill is-qr">{{ order.paymentStatus === 'WAITING_CONFIRMATION' ? 'KHÁCH ĐÃ BÁO CHUYỂN' : 'CHỜ THANH TOÁN' }}</span></td>
               <td class="held-actions-cell">
                 <button class="btn btn-outline btn-sm" @click="showQr(order)">Mở QR</button>
-                <RouterLink :to="orderManagementPath(order)" class="btn btn-primary btn-sm">Đối soát tiền</RouterLink>
+                <button class="btn btn-primary btn-sm" @click="openCashConversion(order)">Chuyển sang tiền mặt</button>
+                <RouterLink :to="orderManagementPath(order)" class="btn btn-outline btn-sm">Đối soát tiền</RouterLink>
               </td>
             </tr>
             <tr v-if="!filteredQrOrders.length"><td colspan="7" class="empty-state">Không có đơn POS chuyển khoản QR đang chờ xác nhận.</td></tr>
@@ -205,8 +260,56 @@ onMounted(load)
         <p v-if="selectedQrOrder.paymentStatus === 'WAITING_CONFIRMATION'" class="notice notice-warning">Khách đã thông báo chuyển khoản. Chỉ xác nhận sau khi kiểm tra giao dịch thực tế trong tài khoản ngân hàng.</p>
         <p v-else class="muted small-text">Giao dịch chưa được khách thông báo đã chuyển khoản. Giữ đơn ở trạng thái chờ cho đến khi kiểm tra được tiền vào.</p>
         <div class="held-modal-actions">
-          <RouterLink :to="orderManagementPath(selectedQrOrder)" class="btn btn-primary">Mở đối soát thanh toán</RouterLink>
+          <button class="btn btn-primary" @click="openCashConversion(selectedQrOrder)">Chuyển sang tiền mặt</button>
+          <RouterLink :to="orderManagementPath(selectedQrOrder)" class="btn btn-outline">Mở đối soát thanh toán</RouterLink>
           <button class="btn btn-outline" @click="closeQr">Đóng</button>
+        </div>
+      </div>
+    </section>
+
+    <section v-if="selectedCashOrder" class="modal-backdrop" @click.self="closeCashConversion">
+      <div class="surface-card held-cash-modal">
+        <button class="modal-close" aria-label="Đóng" :disabled="cashBusy" @click="closeCashConversion">×</button>
+        <span class="eyebrow">POS / CASH PAYMENT</span>
+        <h2>Đổi đơn {{ selectedCashOrder.code }} sang tiền mặt</h2>
+        <div class="held-cash-order-summary">
+          <div><small>Khách hàng</small><b>{{ selectedCashOrder.customerName || 'Khách lẻ' }}</b></div>
+          <div><small>Trạng thái thanh toán</small><b>{{ selectedCashOrder.paymentStatus }}</b></div>
+          <div><small>Tổng phải trả</small><strong>{{ money(selectedCashOrder.totalAmount) }}</strong></div>
+        </div>
+        <p class="notice notice-warning">Chỉ xác nhận khi khách đã nộp tiền mặt và nhân viên đã kiểm tra tài khoản ngân hàng chưa nhận khoản chuyển của đơn này. Nếu khách đã chuyển khoản thực tế, hãy giữ phương thức chuyển khoản và đối soát.</p>
+        <label class="held-cash-input-label">Số tiền khách đưa (VNĐ)
+          <input v-model="cashReceived" type="number" min="0" step="1" inputmode="numeric" placeholder="Nhập số tiền khách đưa" :disabled="cashBusy" />
+        </label>
+        <div class="held-cash-calculations">
+          <div><span>Tổng phải trả</span><b>{{ money(selectedCashOrder.totalAmount) }}</b></div>
+          <div><span>Tiền khách đưa</span><b>{{ money(cashReceivedAmount) }}</b></div>
+          <div class="change"><span>Tiền thừa trả khách</span><strong>{{ money(cashChange) }}</strong></div>
+        </div>
+        <p v-if="cashReceived !== '' && !cashAmountValid" class="notice notice-error">Số tiền phải là số nguyên VNĐ hợp lệ.</p>
+        <p v-else-if="cashReceived !== '' && !cashEnough" class="notice notice-error">Khách còn thiếu {{ money(cashShortage) }}.</p>
+        <p v-if="cashError" class="notice notice-error">{{ cashError }}</p>
+        <div class="held-modal-actions">
+          <button class="btn btn-primary" :disabled="cashBusy || !cashEnough" @click="convertToCash">{{ cashBusy ? 'Đang ghi nhận…' : 'Xác nhận đã thu tiền mặt' }}</button>
+          <button class="btn btn-outline" :disabled="cashBusy" @click="closeCashConversion">Hủy</button>
+        </div>
+      </div>
+    </section>
+
+    <section v-if="cashReceipt" class="modal-backdrop" @click.self="closeCashReceipt">
+      <div class="surface-card held-cash-modal held-cash-result">
+        <span class="eyebrow">POS / PAYMENT COMPLETED</span>
+        <h2>Đã chuyển sang thanh toán tiền mặt</h2>
+        <p class="notice notice-success">Đơn {{ cashReceipt.orderCode }} đã được thanh toán và chuyển sang trạng thái hoàn thành.</p>
+        <div class="held-cash-calculations">
+          <div><span>Mã đơn</span><b>{{ cashReceipt.orderCode }}</b></div>
+          <div><span>Tổng thanh toán</span><b>{{ money(cashReceipt.total) }}</b></div>
+          <div><span>Tiền khách đưa</span><b>{{ money(cashReceipt.cashReceived) }}</b></div>
+          <div class="change"><span>Tiền thừa trả khách</span><strong>{{ money(cashReceipt.cashChange) }}</strong></div>
+        </div>
+        <div class="held-modal-actions">
+          <button class="btn btn-primary" @click="printCashReceipt">In hóa đơn</button>
+          <button class="btn btn-outline" @click="closeCashReceipt">Đóng</button>
         </div>
       </div>
     </section>
@@ -232,4 +335,20 @@ onMounted(load)
 .held-qr-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:13px;background:#f6f8fa;border-radius:9px}.held-qr-summary div{display:flex;flex-direction:column;gap:5px;min-width:0}.held-qr-summary small{font-size:10px;color:#728194}.held-qr-summary b{font-size:11px;color:#243447;overflow-wrap:anywhere}.held-qr-summary strong{font-size:17px;color:#c03942}
 .held-qr-code{display:flex;flex-direction:column;align-items:center;padding:14px 0 8px;text-align:center}.held-qr-code img{width:min(280px,100%);height:auto;border:1px solid #e6ebef;border-radius:9px}.held-qr-code p{font-size:11px;color:#526477;line-height:1.5}.held-bank-details{display:grid;gap:7px;padding:12px;background:#f8fafb;border:1px solid #e6ebef;border-radius:8px;font-size:11px;color:#657486}.held-bank-details b{color:#172b3e}.held-qr-items{display:grid;gap:8px;margin-top:14px;font-size:11px;color:#243447}.held-qr-items>div{display:flex;justify-content:space-between;gap:12px;padding-bottom:7px;border-bottom:1px solid #edf0f2}.held-qr-items>div span{color:#526477}.held-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 @media(max-width:850px){.held-filter-panel{grid-template-columns:1fr}.held-summary-grid{grid-template-columns:1fr}.held-heading-actions{width:100%}.held-section-heading{flex-direction:column}.held-qr-summary{grid-template-columns:1fr 1fr}}
+
+.held-cash-modal{width:min(560px,calc(100vw - 28px));max-height:min(90vh,900px);overflow:auto;padding:25px;position:relative}
+.held-cash-modal h2{margin:7px 0 15px;font-size:21px;color:#172b3e;padding-right:20px}
+.held-cash-order-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:13px;background:#f6f8fa;border-radius:9px;margin-bottom:13px}
+.held-cash-order-summary div{display:flex;flex-direction:column;gap:5px;min-width:0}
+.held-cash-order-summary small{font-size:10px;color:#728194}
+.held-cash-order-summary b{font-size:11px;color:#243447;overflow-wrap:anywhere}
+.held-cash-order-summary strong{font-size:16px;color:#c03942}
+.held-cash-input-label{display:grid;gap:7px;font-size:11px;font-weight:800;color:#34475a;margin:14px 0}
+.held-cash-input-label input{width:100%;padding:12px;border:1px solid #cfd8e1;border-radius:8px;font:inherit;font-size:15px}
+.held-cash-calculations{display:grid;gap:9px;padding:13px;background:#f8fafb;border:1px solid #e6ebef;border-radius:9px}
+.held-cash-calculations div{display:flex;justify-content:space-between;gap:12px;color:#536578;font-size:12px}
+.held-cash-calculations b{color:#243447}
+.held-cash-calculations .change{border-top:1px solid #e0e6eb;padding-top:9px;color:#1d6d45;font-weight:800}
+.held-cash-calculations .change strong{font-size:18px;color:#1d6d45}
+.held-cash-result .held-modal-actions{margin-top:16px}
 </style>

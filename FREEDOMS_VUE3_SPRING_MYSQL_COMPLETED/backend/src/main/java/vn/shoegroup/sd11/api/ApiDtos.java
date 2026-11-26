@@ -23,7 +23,8 @@ public final class ApiDtos {
     public record PosSessionCreateRequest(String customerName, String customerPhone) {}
     public record PosSessionUpdateRequest(String customerName, String customerPhone, String note,
                                           String couponCode, List<CartLineInput> items) {}
-    public record PosCheckoutRequest(String paymentMethod) {}
+    public record PosCheckoutRequest(String paymentMethod, BigDecimal cashReceived) {}
+    public record PosCashConversionRequest(BigDecimal cashReceived) {}
     public record HeldItemView(Long variantId, String productName, String variantLabel, String sku,
                                BigDecimal unitPrice, int quantity, BigDecimal lineTotal,
                                int currentStock) {}
@@ -63,7 +64,8 @@ public final class ApiDtos {
                             BigDecimal subtotal, BigDecimal variantDiscount, BigDecimal memberDiscount,
                             BigDecimal couponDiscount, BigDecimal shippingFee, BigDecimal totalAmount,
                             String paymentMethod, String paymentStatus, LocalDateTime createdAt,
-                            List<OrderItemView> items, RefundEligibilityView refundEligibility) {}
+                            List<OrderItemView> items, RefundEligibilityView refundEligibility,
+                            BigDecimal cashReceived, BigDecimal cashChange) {}
     public record RefundView(Long id, Long orderId, String orderCode, String customerName,
                              String customerPhone, BigDecimal amount, String method, String status,
                              String reason, String reference, LocalDateTime requestedAt) {}

@@ -91,12 +91,23 @@ public class ApiPosController {
     @PostMapping("/sessions/{id}/checkout")
     public Map<String,Object> checkout(@PathVariable Long id, @RequestBody PosCheckoutRequest request,
                                        @AuthenticationPrincipal CustomUserDetails principal) {
-        String method = request == null ? "BANK_TRANSFER" : request.paymentMethod();
-        CustomerOrder order = held.convert(id, principal.getUser(), method);
+        String method = request == null || request.paymentMethod() == null ? "BANK_TRANSFER" : request.paymentMethod().trim().toUpperCase(Locale.ROOT);
+        BigDecimal cashReceived = request == null ? null : request.cashReceived();
+        if ("CASH".equals(method) && (cashReceived == null || cashReceived.signum() < 0
+                || cashReceived.stripTrailingZeros().scale() > 0))
+            throw new IllegalArgumentException("Vui lòng nhập số tiền khách đưa là số nguyên VNĐ hợp lệ.");
+        CustomerOrder order = held.convert(id, principal.getUser(), method, cashReceived);
         Payment payment = payments.findFirstByOrder_IdOrderByCreatedAtDesc(order.getId()).orElseThrow();
-        return Map.of("orderId", order.getId(), "orderCode", order.getOrderCode(), "orderStatus", order.getOrderStatus(),
-                "paymentId", payment.getId(), "paymentMethod", payment.getPaymentMethod(),
-                "paymentStatus", payment.getPaymentStatus(), "total", order.getTotalAmount());
+        Map<String,Object> response = new LinkedHashMap<>();
+        response.put("orderId", order.getId()); response.put("orderCode", order.getOrderCode());
+        response.put("orderStatus", order.getOrderStatus()); response.put("paymentId", payment.getId());
+        response.put("paymentMethod", payment.getPaymentMethod()); response.put("paymentStatus", payment.getPaymentStatus());
+        response.put("total", order.getTotalAmount());
+        if ("CASH".equals(payment.getPaymentMethod()) && cashReceived != null) {
+            response.put("cashReceived", cashReceived.setScale(0, java.math.RoundingMode.UNNECESSARY));
+            response.put("cashChange", cashReceived.setScale(0, java.math.RoundingMode.UNNECESSARY).subtract(order.getTotalAmount()));
+        }
+        return response;
     }
 
     @PostMapping("/sessions/{id}/cancel")
@@ -152,6 +163,18 @@ public class ApiPosController {
                 Objects.toString(u.getDefaultAddress(), ""), u.getCreatedAt());
     }
 
+    private BigDecimal cashField(Payment payment, String key) {
+        if (payment == null || payment.getNote() == null) return null;
+        for (String part : payment.getNote().split(";")) {
+            String prefix = key + "=";
+            if (part.startsWith(prefix)) {
+                try { return new BigDecimal(part.substring(prefix.length())); }
+                catch (NumberFormatException ignored) { return null; }
+            }
+        }
+        return null;
+    }
+
     private OrderView mapPosOrOnlineOrder(CustomerOrder o) {
         Payment p = payments.findFirstByOrder_IdOrderByCreatedAtDesc(o.getId()).orElse(null);
         var items = orderService.getItems(o.getId()).stream().map(i -> new OrderItemView(i.getProductNameSnapshot(),
@@ -160,7 +183,42 @@ public class ApiPosController {
                 o.getCustomerPhone(), o.getShippingAddress(), o.getSubtotal(), o.getVariantDiscountTotal(),
                 o.getMemberDiscountTotal(), o.getCouponDiscountTotal(), o.getShippingFee(), o.getTotalAmount(),
                 p == null ? "" : p.getPaymentMethod(), p == null ? "" : p.getPaymentStatus(), o.getCreatedAt(), items,
-                refundService.eligibility(o, p));
+                refundService.eligibility(o, p), cashField(p, "CASH_RECEIVED"), cashField(p, "CASH_CHANGE"));
+    }
+
+    @PostMapping("/orders/{orderId}/convert-to-cash")
+    public Map<String,Object> convertPosTransferToCash(@PathVariable Long orderId,
+            @RequestBody(required = false) PosCashConversionRequest request,
+            @AuthenticationPrincipal CustomUserDetails principal) {
+        CustomerOrder existing = orders.findById(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy đơn POS."));
+        if (!"POS".equals(existing.getSalesChannel()))
+            throw new IllegalArgumentException("Chức năng đổi sang tiền mặt chỉ áp dụng cho đơn POS tại quầy.");
+        String role = principal.getUser().getRole().getRoleCode();
+        if (!Set.of("ADMIN", "MANAGER").contains(role)
+                && (existing.getCreatedBy() == null || !existing.getCreatedBy().getId().equals(principal.getUser().getId())))
+            throw new IllegalArgumentException("Bạn không có quyền đổi phương thức thanh toán đơn POS này.");
+        BigDecimal cashReceived = request == null ? null : request.cashReceived();
+        if (cashReceived == null || cashReceived.signum() < 0 || cashReceived.stripTrailingZeros().scale() > 0)
+            throw new IllegalArgumentException("Vui lòng nhập số tiền khách đưa là số nguyên VNĐ hợp lệ.");
+
+        CustomerOrder converted = orderService.convertPosTransferToCash(orderId, principal.getUser(), cashReceived);
+        Payment payment = payments.findFirstByOrder_IdOrderByCreatedAtDesc(converted.getId())
+                .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy giao dịch thanh toán sau khi cập nhật."));
+        BigDecimal received = cashReceived.setScale(0, java.math.RoundingMode.UNNECESSARY);
+        BigDecimal change = received.subtract(payment.getAmount()).setScale(0, java.math.RoundingMode.UNNECESSARY);
+        Map<String,Object> response = new LinkedHashMap<>();
+        response.put("orderId", converted.getId());
+        response.put("orderCode", converted.getOrderCode());
+        response.put("orderStatus", converted.getOrderStatus());
+        response.put("paymentId", payment.getId());
+        response.put("paymentMethod", payment.getPaymentMethod());
+        response.put("paymentStatus", payment.getPaymentStatus());
+        response.put("total", converted.getTotalAmount());
+        response.put("cashReceived", received);
+        response.put("cashChange", change);
+        response.put("message", "Đã đổi đơn POS sang tiền mặt và hoàn thành thanh toán.");
+        return response;
     }
 
     @PostMapping("/orders/{orderId}/confirm-payment")
@@ -222,6 +280,6 @@ public class ApiPosController {
                 o.getCustomerPhone(), o.getShippingAddress(), o.getSubtotal(), o.getVariantDiscountTotal(),
                 o.getMemberDiscountTotal(), o.getCouponDiscountTotal(), o.getShippingFee(), o.getTotalAmount(),
                 p == null ? "" : p.getPaymentMethod(), p == null ? "" : p.getPaymentStatus(), o.getCreatedAt(), items,
-                refundService.eligibility(o, p));
+                refundService.eligibility(o, p), cashField(p, "CASH_RECEIVED"), cashField(p, "CASH_CHANGE"));
     }
 }

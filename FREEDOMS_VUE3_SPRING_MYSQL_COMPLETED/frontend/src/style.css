@@ -520,3 +520,18 @@
 .account-profile-card .profile-form textarea{border:1px solid #d7e0e8;border-radius:7px;padding:10px;background:#fff;color:#1c344a;resize:vertical;min-height:74px}
 @media(max-width:1050px){.revenue-filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.customer-detail-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:720px){.revenue-filter-grid,.customer-filter-grid,.order-filter-grid{grid-template-columns:1fr}.customer-detail-grid{grid-template-columns:1fr}.customer-detail-grid .customer-address-field{grid-column:auto}.revenue-result-strip>div{min-width:100%}}
+
+/* POS cash tender and change calculation */
+.pos-cash-panel{display:grid;gap:10px;margin:12px 0;padding:14px;border:1px solid #d9e5ed;border-radius:10px;background:#f8fbfd}
+.pos-cash-panel>label{display:grid;gap:6px;color:#263f55;font-weight:700;font-size:12px}
+.pos-cash-panel input{width:100%;min-height:42px;padding:10px 12px;border:1px solid #cbd8e2;border-radius:7px;background:#fff;color:#172b3d;font-size:15px;font-weight:700}
+.pos-cash-calculation,.pos-cash-change{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#536b7e;font-size:12px}
+.pos-cash-calculation b{color:#233e55;font-variant-numeric:tabular-nums}
+.pos-cash-change{margin-top:2px;padding-top:10px;border-top:1px dashed #c8d6e0;color:#253e52}
+.pos-cash-change strong{color:#11805a;font-size:17px;font-variant-numeric:tabular-nums}
+.pos-cash-warning{color:#b42318;font-weight:700}
+.pos-cash-receipt{display:grid;gap:8px;margin:12px 0}
+.pos-cash-receipt>p:not(.notice){display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;color:#5b6d7c;font-size:13px}
+.pos-cash-receipt>p b{color:#233e55}
+.pos-cash-receipt .pos-cash-change strong{color:#11805a;font-size:17px}
+@media print{.pos-cash-panel{break-inside:avoid}}

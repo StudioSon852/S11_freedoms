@@ -685,6 +685,18 @@ public class ApiAdminController {
         return result;
     }
 
+    private BigDecimal cashField(Payment payment, String key) {
+        if (payment == null || payment.getNote() == null) return null;
+        for (String part : payment.getNote().split(";")) {
+            String prefix = key + "=";
+            if (part.startsWith(prefix)) {
+                try { return new BigDecimal(part.substring(prefix.length())); }
+                catch (NumberFormatException ignored) { return null; }
+            }
+        }
+        return null;
+    }
+
     private OrderView mapOrder(CustomerOrder o) {
         Payment p = payments.findFirstByOrder_IdOrderByCreatedAtDesc(o.getId()).orElse(null);
         List<OrderItemView> items = orderService.getItems(o.getId()).stream().map(i -> new OrderItemView(
@@ -693,7 +705,8 @@ public class ApiAdminController {
         return new OrderView(o.getId(), o.getOrderCode(), o.getSalesChannel(), o.getOrderStatus(), o.getCustomerName(),
                 o.getCustomerPhone(), o.getShippingAddress(), o.getSubtotal(), o.getVariantDiscountTotal(), o.getMemberDiscountTotal(),
                 o.getCouponDiscountTotal(), o.getShippingFee(), o.getTotalAmount(), p == null ? "" : p.getPaymentMethod(),
-                p == null ? "" : p.getPaymentStatus(), o.getCreatedAt(), items, refundService.eligibility(o, p));
+                p == null ? "" : p.getPaymentStatus(), o.getCreatedAt(), items, refundService.eligibility(o, p),
+                cashField(p, "CASH_RECEIVED"), cashField(p, "CASH_CHANGE"));
     }
     private String normalizeChannel(String c) {
         String v = c == null ? "BOTH" : c.toUpperCase(Locale.ROOT);

@@ -118,6 +118,18 @@ public class ApiCheckoutController {
                 refund.getRefundMethod(), refund.getStatus(), refund.getReason(), refund.getTransactionReference(), refund.getRequestedAt());
     }
 
+    private BigDecimal cashField(Payment payment, String key) {
+        if (payment == null || payment.getNote() == null) return null;
+        for (String part : payment.getNote().split(";")) {
+            String prefix = key + "=";
+            if (part.startsWith(prefix)) {
+                try { return new BigDecimal(part.substring(prefix.length())); }
+                catch (NumberFormatException ignored) { return null; }
+            }
+        }
+        return null;
+    }
+
     private OrderView mapOrder(CustomerOrder o) {
         Payment p = payments.findFirstByOrder_IdOrderByCreatedAtDesc(o.getId()).orElse(null);
         List<OrderItemView> items = orderItems.findByOrder_IdOrderByIdAsc(o.getId()).stream().map(i ->
@@ -127,7 +139,7 @@ public class ApiCheckoutController {
                 o.getCustomerPhone(), o.getShippingAddress(), o.getSubtotal(), o.getVariantDiscountTotal(),
                 o.getMemberDiscountTotal(), o.getCouponDiscountTotal(), o.getShippingFee(), o.getTotalAmount(),
                 p == null ? "" : p.getPaymentMethod(), p == null ? "" : p.getPaymentStatus(), o.getCreatedAt(), items,
-                refundService.eligibility(o, p));
+                refundService.eligibility(o, p), cashField(p, "CASH_RECEIVED"), cashField(p, "CASH_CHANGE"));
     }
 
     private AppUser latestCustomer(CustomUserDetails principal) {

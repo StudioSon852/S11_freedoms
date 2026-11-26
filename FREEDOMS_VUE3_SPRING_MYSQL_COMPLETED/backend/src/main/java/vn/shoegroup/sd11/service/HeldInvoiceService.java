@@ -5,6 +5,7 @@ import org.springframework.transaction.annotation.Transactional;
 import vn.shoegroup.sd11.dto.CartEntry;
 import vn.shoegroup.sd11.entity.*;
 import vn.shoegroup.sd11.repository.*;
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -108,6 +109,11 @@ public class HeldInvoiceService {
 
     @Transactional
     public CustomerOrder convert(Long id, AppUser actor, String paymentMethod) {
+        return convert(id, actor, paymentMethod, null);
+    }
+
+    @Transactional
+    public CustomerOrder convert(Long id, AppUser actor, String paymentMethod, BigDecimal cashReceived) {
         HeldInvoice invoice = invoices.findByIdForUpdate(id)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy hóa đơn chờ."));
         ensureAccessible(invoice, actor);
@@ -116,7 +122,8 @@ public class HeldInvoiceService {
         if (savedItems.isEmpty()) throw new IllegalArgumentException("Quầy khách chưa có sản phẩm để thanh toán.");
         List<CartEntry> entries = savedItems.stream().map(i -> new CartEntry(i.getProductVariant().getId(),i.getQuantity())).toList();
         CustomerOrder order = orderService.createOrder(entries, invoice.getCustomer(), actor, "POS", paymentMethod,
-                invoice.getCustomerName(), invoice.getCustomerPhone(), null, invoice.getCustomerNote(), invoice.getCouponCode());
+                invoice.getCustomerName(), invoice.getCustomerPhone(), null, invoice.getCustomerNote(), invoice.getCouponCode(),
+                BigDecimal.ZERO, cashReceived);
         invoice.setStatus("CONVERTED"); invoice.setConvertedOrder(order); invoice.setUpdatedAt(LocalDateTime.now()); invoices.save(invoice);
         return order;
     }

@@ -36,13 +36,21 @@ public class OrderService {
     public CustomerOrder createOrder(List<CartEntry> entries, AppUser customer, AppUser staff, String channel,
             String paymentMethod, String customerName, String customerPhone, String address, String note, String couponCode) {
         return createOrder(entries, customer, staff, channel, paymentMethod, customerName, customerPhone,
-                address, note, couponCode, BigDecimal.ZERO);
+                address, note, couponCode, BigDecimal.ZERO, null);
     }
 
     @Transactional
     public CustomerOrder createOrder(List<CartEntry> entries, AppUser customer, AppUser staff, String channel,
             String paymentMethod, String customerName, String customerPhone, String address, String note,
             String couponCode, BigDecimal shippingFee) {
+        return createOrder(entries, customer, staff, channel, paymentMethod, customerName, customerPhone,
+                address, note, couponCode, shippingFee, null);
+    }
+
+    @Transactional
+    public CustomerOrder createOrder(List<CartEntry> entries, AppUser customer, AppUser staff, String channel,
+            String paymentMethod, String customerName, String customerPhone, String address, String note,
+            String couponCode, BigDecimal shippingFee, BigDecimal cashReceived) {
         String normalizedChannel = channel == null ? "" : channel.trim().toUpperCase();
         if (!List.of("ONLINE", "POS").contains(normalizedChannel))
             throw new IllegalArgumentException("Kênh bán hàng không hợp lệ.");
@@ -79,7 +87,11 @@ public class OrderService {
         order.setMemberDiscountTotal(result.memberDiscountTotal()); order.setCouponDiscountTotal(result.couponDiscountTotal());
         BigDecimal safeShipping = shippingFee == null ? BigDecimal.ZERO : shippingFee.max(BigDecimal.ZERO);
         order.setShippingFee(safeShipping);
-        order.setTotalAmount(result.total().add(safeShipping).setScale(0, java.math.RoundingMode.HALF_UP)); order.setSpendingRecorded(false); order.setCreatedAt(now); order.setUpdatedAt(now);
+        order.setTotalAmount(result.total().add(safeShipping).setScale(0, java.math.RoundingMode.HALF_UP));
+        if (cashPaid && cashReceived != null && cashReceived.compareTo(order.getTotalAmount()) < 0) {
+            throw new IllegalArgumentException("Tiền khách đưa chưa đủ. Cần tối thiểu " + order.getTotalAmount().toPlainString() + " đồng.");
+        }
+        order.setSpendingRecorded(false); order.setCreatedAt(now); order.setUpdatedAt(now);
         orders.save(order);
 
         for (PricedLine line : result.lines()) {
@@ -100,7 +112,14 @@ public class OrderService {
         payment.setOrder(order); payment.setPaymentMethod(normalizedMethod);
         payment.setPaymentStatus(cashPaid ? "PAID" : (transfer ? "PENDING" : "UNPAID"));
         payment.setAmount(order.getTotalAmount()); payment.setCreatedAt(now); payment.setPaidAt(cashPaid ? now : null);
-        if (cashPaid) payment.setTransactionReference("POS-CASH-" + order.getOrderCode());
+        if (cashPaid) {
+            payment.setTransactionReference("POS-CASH-" + order.getOrderCode());
+            if (cashReceived != null) {
+                BigDecimal received = cashReceived.setScale(0, java.math.RoundingMode.UNNECESSARY);
+                BigDecimal change = received.subtract(order.getTotalAmount());
+                payment.setNote("CASH_RECEIVED=" + received.toPlainString() + ";CASH_CHANGE=" + change.toPlainString());
+            }
+        }
         payments.save(payment);
         addHistory(order, null, order.getOrderStatus(), staff != null ? staff : customer,
                 cashPaid ? "Thanh toán tiền mặt tại quầy" : (transfer ? "Chờ thanh toán chuyển khoản" : "Đơn hàng COD được tạo"));
@@ -159,6 +178,55 @@ public class OrderService {
         if (order.getCustomer() != null) recordCustomerSpending(order);
     }
 
+
+    /**
+     * Chuyển một đơn POS đang chờ chuyển khoản sang thu tiền mặt tại quầy.
+     * Giữ nguyên đơn hàng, mã đơn, các dòng sản phẩm và tồn kho đã trừ khi tạo đơn.
+     */
+    @Transactional
+    public CustomerOrder convertPosTransferToCash(Long orderId, AppUser actor, BigDecimal cashReceived) {
+        CustomerOrder order = orders.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy đơn POS."));
+        if (!"POS".equalsIgnoreCase(order.getSalesChannel()))
+            throw new IllegalArgumentException("Chỉ đơn bán hàng tại quầy POS mới được chuyển sang tiền mặt.");
+        if (!"PENDING_PAYMENT".equals(order.getOrderStatus()))
+            throw new IllegalArgumentException("Đơn không còn ở trạng thái chờ thanh toán để chuyển sang tiền mặt.");
+        if (cashReceived == null || cashReceived.signum() < 0 || cashReceived.stripTrailingZeros().scale() > 0)
+            throw new IllegalArgumentException("Vui lòng nhập số tiền khách đưa là số nguyên VNĐ hợp lệ.");
+
+        Payment payment = payments.findAllByOrderIdForUpdate(orderId).stream().findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy giao dịch thanh toán của đơn POS."));
+        if (!"BANK_TRANSFER".equalsIgnoreCase(payment.getPaymentMethod()))
+            throw new IllegalArgumentException("Chỉ đơn POS đang chọn chuyển khoản mới được đổi sang tiền mặt.");
+        if (!List.of("PENDING", "WAITING_CONFIRMATION").contains(payment.getPaymentStatus()))
+            throw new IllegalArgumentException("Giao dịch không còn ở trạng thái chờ; không thể đổi sang tiền mặt.");
+
+        BigDecimal received = cashReceived.setScale(0, java.math.RoundingMode.UNNECESSARY);
+        BigDecimal amountDue = payment.getAmount() == null ? order.getTotalAmount() : payment.getAmount();
+        if (amountDue == null || received.compareTo(amountDue) < 0)
+            throw new IllegalArgumentException("Tiền khách đưa chưa đủ. Cần tối thiểu "
+                    + (amountDue == null ? "0" : amountDue.toPlainString()) + " đồng.");
+        BigDecimal change = received.subtract(amountDue).setScale(0, java.math.RoundingMode.UNNECESSARY);
+
+        LocalDateTime now = LocalDateTime.now();
+        payment.setPaymentMethod("CASH");
+        payment.setPaymentStatus("PAID");
+        payment.setPaidAt(now);
+        payment.setTransactionReference("POS-CASH-" + order.getOrderCode());
+        payment.setNote("METHOD_CHANGED_FROM=BANK_TRANSFER;CASH_RECEIVED=" + received.toPlainString()
+                + ";CASH_CHANGE=" + change.toPlainString());
+        payments.save(payment);
+
+        String oldStatus = order.getOrderStatus();
+        order.setOrderStatus("COMPLETED");
+        order.setUpdatedAt(now);
+        orders.save(order);
+        addHistory(order, oldStatus, "COMPLETED", actor,
+                "Đổi phương thức từ chuyển khoản sang tiền mặt tại POS; đã thu "
+                        + received.toPlainString() + " VNĐ, trả thừa " + change.toPlainString() + " VNĐ.");
+        if (order.getCustomer() != null) recordCustomerSpending(order);
+        return order;
+    }
 
     @Transactional
     public Refund requestRefund(Long orderId, AppUser actor, BigDecimal requestedAmount, boolean fullRefund, String reason) {
