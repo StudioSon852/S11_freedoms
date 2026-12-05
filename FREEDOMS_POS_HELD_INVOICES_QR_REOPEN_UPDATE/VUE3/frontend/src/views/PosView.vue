@@ -63,8 +63,7 @@ const active = computed(() =>
   sessions.value.find(s => s.id === activeId.value) || null
 )
 
-// Đồng hồ đếm ngược QR
-const countdown = ref(7200)
+const countdown = ref(300)
 let countdownTimer = null
 
 const countdownText = computed(() => {
@@ -109,7 +108,7 @@ function stopCountdown() {
 
 function startCountdown() {
   stopCountdown()
-  countdown.value = 7200
+  countdown.value = 300
 
   countdownTimer = setInterval(() => {
     if (countdown.value > 0) {
@@ -132,7 +131,6 @@ function stopPaymentChecker() {
   stopCountdown()
 }
 
-// Kiểm tra trạng thái thanh toán từ Backend
 async function checkLastOrderPayment() {
   const orderId = lastOrder.value?.orderId
 
