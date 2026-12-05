@@ -64,7 +64,7 @@ const active = computed(() =>
 )
 
 // Đồng hồ đếm ngược QR
-const countdown = ref(60)
+const countdown = ref(7200)
 let countdownTimer = null
 
 const countdownText = computed(() => {
@@ -109,7 +109,7 @@ function stopCountdown() {
 
 function startCountdown() {
   stopCountdown()
-  countdown.value = 60
+  countdown.value = 7200
 
   countdownTimer = setInterval(() => {
     if (countdown.value > 0) {
